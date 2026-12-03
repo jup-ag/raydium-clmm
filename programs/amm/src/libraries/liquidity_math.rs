@@ -15,14 +15,14 @@ use anchor_lang::prelude::*;
 /// * `y` - The delta (ΔL) by which liquidity should be changed
 ///
 pub fn add_delta(x: u128, y: i128) -> Result<u128> {
-    let z: u128;
-    if y < 0 {
-        z = x - u128::try_from(-y).map_err(|_| ErrorCode::CalculateOverflow)?;
-        require_gt!(x, z, ErrorCode::LiquiditySubValueErr);
+    let z = if y < 0 {
+        let delta = y.checked_neg().ok_or(ErrorCode::CalculateOverflow)? as u128;
+        x.checked_sub(delta)
+            .ok_or(ErrorCode::LiquiditySubValueErr)?
     } else {
-        z = x + u128::try_from(y).map_err(|_| ErrorCode::CalculateOverflow)?;
-        require_gte!(z, x, ErrorCode::LiquidityAddValueErr);
-    }
+        x.checked_add(y as u128)
+            .ok_or(ErrorCode::LiquidityAddValueErr)?
+    };
 
     Ok(z)
 }
@@ -239,16 +239,13 @@ pub fn get_delta_amount_0_signed(
         get_delta_amount_0_unsigned(
             sqrt_ratio_a_x64,
             sqrt_ratio_b_x64,
-            u128::try_from(-liquidity).map_err(|_| ErrorCode::CalculateOverflow)?,
+            liquidity
+                .checked_neg()
+                .ok_or(ErrorCode::CalculateOverflow)? as u128,
             false,
         )
     } else {
-        get_delta_amount_0_unsigned(
-            sqrt_ratio_a_x64,
-            sqrt_ratio_b_x64,
-            u128::try_from(liquidity).map_err(|_| ErrorCode::CalculateOverflow)?,
-            true,
-        )
+        get_delta_amount_0_unsigned(sqrt_ratio_a_x64, sqrt_ratio_b_x64, liquidity as u128, true)
     }
 }
 
@@ -262,16 +259,13 @@ pub fn get_delta_amount_1_signed(
         get_delta_amount_1_unsigned(
             sqrt_ratio_a_x64,
             sqrt_ratio_b_x64,
-            u128::try_from(-liquidity).map_err(|_| ErrorCode::CalculateOverflow)?,
+            liquidity
+                .checked_neg()
+                .ok_or(ErrorCode::CalculateOverflow)? as u128,
             false,
         )
     } else {
-        get_delta_amount_1_unsigned(
-            sqrt_ratio_a_x64,
-            sqrt_ratio_b_x64,
-            u128::try_from(liquidity).map_err(|_| ErrorCode::CalculateOverflow)?,
-            true,
-        )
+        get_delta_amount_1_unsigned(sqrt_ratio_a_x64, sqrt_ratio_b_x64, liquidity as u128, true)
     }
 }
 
@@ -309,4 +303,48 @@ pub fn get_delta_amounts_signed(
         )?;
     }
     Ok((amount_0, amount_1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_delta_checked_returns_errors_instead_of_panicking() {
+        assert_eq!(add_delta(100, 0).unwrap(), 100);
+        assert_eq!(add_delta(100, 50).unwrap(), 150);
+        assert_eq!(add_delta(100, -50).unwrap(), 50);
+        assert_eq!(add_delta(100, -100).unwrap(), 0);
+
+        assert_eq!(
+            add_delta(0, -1).unwrap_err(),
+            ErrorCode::LiquiditySubValueErr.into()
+        );
+        assert_eq!(
+            add_delta(99, -100).unwrap_err(),
+            ErrorCode::LiquiditySubValueErr.into()
+        );
+        assert_eq!(
+            add_delta(u128::MAX, 1).unwrap_err(),
+            ErrorCode::LiquidityAddValueErr.into()
+        );
+        assert_eq!(
+            add_delta(u128::MAX, i128::MIN).unwrap_err(),
+            ErrorCode::CalculateOverflow.into()
+        );
+    }
+
+    #[test]
+    fn get_delta_amount_signed_rejects_i128_min_without_panicking() {
+        let lower = tick_math::get_sqrt_price_at_tick(0).unwrap();
+        let upper = tick_math::get_sqrt_price_at_tick(10).unwrap();
+        assert_eq!(
+            get_delta_amount_0_signed(lower, upper, i128::MIN).unwrap_err(),
+            ErrorCode::CalculateOverflow.into()
+        );
+        assert_eq!(
+            get_delta_amount_1_signed(lower, upper, i128::MIN).unwrap_err(),
+            ErrorCode::CalculateOverflow.into()
+        );
+    }
 }

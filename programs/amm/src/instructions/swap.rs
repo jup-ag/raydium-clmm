@@ -10,7 +10,6 @@ use std::cell::RefMut;
 use std::collections::VecDeque;
 #[cfg(feature = "enable-log")]
 use std::convert::identity;
-use std::ops::Neg;
 
 #[derive(Accounts)]
 pub struct SwapSingle<'info> {
@@ -795,7 +794,9 @@ pub fn swap_internal<'b, 'c: 'info, 'info>(
                         &updated_reward_infos,
                     );
                     if zero_for_one {
-                        liquidity_net = liquidity_net.neg();
+                        liquidity_net = liquidity_net
+                            .checked_neg()
+                            .ok_or(ErrorCode::CalculateOverflow)?;
                     }
                     liquidity_next = liquidity_math::add_delta(state.liquidity, liquidity_net)?;
                 }
@@ -1259,17 +1260,21 @@ impl TickArrayQuoteCache {
             )?);
         *sqrt_price_current_x64 = sqrt_price_target_x64;
 
-        if tick_state.has_liquidity() && !tick_state.has_limit_orders() {
-            let mut liquidity_net = tick_state.liquidity_net;
-            if zero_for_one {
-                liquidity_net = liquidity_net.neg();
-            }
+        // Any swap that advances past this tick must have drained any limit orders on it
+        // first, so it crosses `liquidity_net` before moving on to subsequent ticks.
+        if tick_state.has_liquidity() {
+            let liquidity_net = if zero_for_one {
+                tick_state
+                    .liquidity_net
+                    .checked_neg()
+                    .ok_or(ErrorCode::CalculateOverflow)?
+            } else {
+                tick_state.liquidity_net
+            };
             *liquidity = liquidity_math::add_delta(*liquidity, liquidity_net)?;
         }
 
-        *current_tick_index = if (zero_for_one && !tick_state.has_limit_orders())
-            || (!zero_for_one && tick_state.has_limit_orders())
-        {
+        *current_tick_index = if zero_for_one {
             tick_state.tick - 1
         } else {
             tick_state.tick
@@ -1671,7 +1676,9 @@ pub fn swap_on_swap_state_with_cache(
                     // which the quote path does not need.
                     let mut liquidity_net = next_initialized_tick.liquidity_net;
                     if zero_for_one {
-                        liquidity_net = liquidity_net.neg();
+                        liquidity_net = liquidity_net
+                            .checked_neg()
+                            .ok_or(ErrorCode::CalculateOverflow)?;
                     }
                     liquidity_next = liquidity_math::add_delta(state.liquidity, liquidity_net)?;
                 }
@@ -1716,4 +1723,102 @@ pub fn swap_on_swap_state_with_cache(
     )?;
 
     Ok((state, amount_0, amount_1))
+}
+
+#[cfg(test)]
+mod tick_array_quote_cache_tests {
+    use super::*;
+
+    fn pool_at(tick_current: i32, liquidity: u128) -> PoolState {
+        let mut pool = PoolState::default();
+        pool.tick_spacing = 1;
+        pool.tick_current = tick_current;
+        pool.sqrt_price_x64 = tick_math::get_sqrt_price_at_tick(tick_current).unwrap();
+        pool.liquidity = liquidity;
+        pool
+    }
+
+    #[test]
+    fn from_tick_arrays_for_swap_returns_err_on_torn_liquidity_underflow() {
+        let pool = pool_at(10, 50);
+        let mut tick_array = TickArrayState::default();
+        tick_array.start_tick_index = 0;
+        tick_array.ticks[5] = TickState {
+            tick: 5,
+            liquidity_gross: 100,
+            liquidity_net: 100, // zero_for_one negates to -100, underflowing liquidity=50
+            ..TickState::default()
+        };
+        tick_array.initialized_tick_count = 1;
+
+        let err = TickArrayQuoteCache::from_tick_arrays_for_swap(
+            &pool,
+            VecDeque::from([&tick_array]),
+            true,
+        )
+        .err()
+        .expect("torn liquidity underflow should return Err, not panic");
+        assert_eq!(err, ErrorCode::LiquiditySubValueErr.into());
+    }
+
+    #[test]
+    fn from_tick_arrays_for_swap_returns_err_on_i128_min_liquidity_net() {
+        let pool = pool_at(10, u128::MAX);
+        let mut tick_array = TickArrayState::default();
+        tick_array.start_tick_index = 0;
+        tick_array.ticks[5] = TickState {
+            tick: 5,
+            liquidity_gross: 1,
+            liquidity_net: i128::MIN,
+            ..TickState::default()
+        };
+        tick_array.initialized_tick_count = 1;
+
+        let err = TickArrayQuoteCache::from_tick_arrays_for_swap(
+            &pool,
+            VecDeque::from([&tick_array]),
+            true,
+        )
+        .err()
+        .expect("i128::MIN liquidity_net negation should return Err, not panic");
+        assert_eq!(err, ErrorCode::CalculateOverflow.into());
+    }
+
+    #[test]
+    fn from_tick_arrays_for_swap_applies_liquidity_on_mixed_limit_order_tick() {
+        // Tick 15 opens a +1_000 LP position AND holds limit orders; tick 25 closes it (-1_000).
+        // Starting from liquidity=0 at tick 10 and moving one_for_zero (upward), skipping tick 15's
+        // liquidity_net would leave liquidity=0 at tick 25 and spuriously underflow.
+        let pool = pool_at(10, 0);
+        let mut tick_array = TickArrayState::default();
+        tick_array.start_tick_index = 0;
+        tick_array.ticks[15] = TickState {
+            tick: 15,
+            liquidity_gross: 1_000,
+            liquidity_net: 1_000,
+            orders_amount: 500,
+            ..TickState::default()
+        };
+        tick_array.ticks[25] = TickState {
+            tick: 25,
+            liquidity_gross: 1_000,
+            liquidity_net: -1_000,
+            ..TickState::default()
+        };
+        tick_array.initialized_tick_count = 2;
+
+        let caches = TickArrayQuoteCache::from_tick_arrays_for_swap(
+            &pool,
+            VecDeque::from([&tick_array]),
+            false,
+        )
+        .expect("mixed limit-order + LP tick should update liquidity before subsequent ticks");
+        assert_eq!(caches.len(), 1);
+        assert_eq!(caches[0].initialized_ticks.len(), 2);
+        let step_at_25 = caches[0].initialized_ticks[1]
+            .quote
+            .swap_step_amounts
+            .expect("step to tick 25 should be cached");
+        assert_eq!(step_at_25.liquidity, 1_000);
+    }
 }
