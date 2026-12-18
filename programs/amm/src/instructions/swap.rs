@@ -1068,12 +1068,12 @@ pub fn exact_internal<'b, 'c: 'info, 'info>(
     if is_base_input {
         output_balance_before
             .checked_sub(ctx.output_vault.amount)
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     } else {
         ctx.input_vault
             .amount
             .checked_sub(input_balance_before)
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     }
 }
 

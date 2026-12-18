@@ -718,7 +718,7 @@ fn mul_u128_u64_div_u64_floor(value: u128, multiplier: u64, divisor: u64) -> Res
     value
         .checked_mul(u128::from(multiplier))
         .map(|product| product / u128::from(divisor))
-        .ok_or(ErrorCode::CalculateOverflow.into())
+        .ok_or_else(|| ErrorCode::CalculateOverflow.into())
 }
 
 // Calculates the fee growths inside of tick_lower and tick_upper based on their positions relative to tick_current.

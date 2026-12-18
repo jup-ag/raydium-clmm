@@ -331,11 +331,11 @@ pub fn exact_internal_v2<'c: 'info, 'info>(
         ctx.output_token_account
             .amount
             .checked_sub(output_balance_before)
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     } else {
         input_balance_before
             .checked_sub(ctx.input_token_account.amount)
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     }
 }
 
