@@ -354,7 +354,7 @@ impl PoolState {
         tickarray_bitmap_extension: Option<&'c AccountInfo<'info>>,
         tick_array_start_index: i32,
     ) -> Result<()> {
-        if self.is_overflow_default_tickarray_bitmap(vec![tick_array_start_index]) {
+        if self.is_tick_overflow_default_tickarray_bitmap(tick_array_start_index) {
             require_keys_eq!(
                 tickarray_bitmap_extension.unwrap().key(),
                 TickArrayBitmapExtension::key(self.key())
@@ -380,7 +380,7 @@ impl PoolState {
         zero_for_one: bool,
     ) -> Result<(bool, i32)> {
         let (is_initialized, start_index) =
-            if self.is_overflow_default_tickarray_bitmap(vec![self.tick_current]) {
+            if self.is_tick_overflow_default_tickarray_bitmap(self.tick_current) {
                 // Only load extension when needed (when overflow default bitmap)
                 let extension_info = tickarray_bitmap_extension_info
                     .ok_or(ErrorCode::MissingTickArrayBitmapExtensionAccount)?;
@@ -474,7 +474,7 @@ impl PoolState {
         zero_for_one: bool,
     ) -> Result<(bool, i32)> {
         let (is_initialized, start_index) =
-            if self.is_overflow_default_tickarray_bitmap(vec![self.tick_current]) {
+            if self.is_tick_overflow_default_tickarray_bitmap(self.tick_current) {
                 tickarray_bitmap_extension
                     .as_ref()
                     .ok_or(ErrorCode::MissingTickArrayBitmapExtensionAccount)?
@@ -576,19 +576,19 @@ impl PoolState {
         self.status.bitand(status) == 0
     }
 
-    pub fn is_overflow_default_tickarray_bitmap(&self, tick_indexs: Vec<i32>) -> bool {
+    pub fn is_tick_overflow_default_tickarray_bitmap(&self, tick_index: i32) -> bool {
         let (min_tick_array_start_index_boundary, max_tick_array_index_boundary) =
             self.tick_array_start_index_range();
-        for tick_index in tick_indexs {
-            let tick_array_start_index =
-                TickArrayState::get_array_start_index(tick_index, self.tick_spacing);
-            if tick_array_start_index >= max_tick_array_index_boundary
-                || tick_array_start_index < min_tick_array_start_index_boundary
-            {
-                return true;
-            }
-        }
-        false
+        let tick_array_start_index =
+            TickArrayState::get_array_start_index(tick_index, self.tick_spacing);
+        tick_array_start_index >= max_tick_array_index_boundary
+            || tick_array_start_index < min_tick_array_start_index_boundary
+    }
+
+    pub fn is_overflow_default_tickarray_bitmap(&self, tick_indexs: Vec<i32>) -> bool {
+        tick_indexs
+            .into_iter()
+            .any(|tick_index| self.is_tick_overflow_default_tickarray_bitmap(tick_index))
     }
 
     // the range of tick array start index that default tickarray bitmap can represent
@@ -1043,6 +1043,10 @@ pub mod pool_test {
             assert!(pool_state.is_overflow_default_tickarray_bitmap(vec![-30721]) == true);
             assert!(pool_state.is_overflow_default_tickarray_bitmap(vec![30720]) == true);
             assert!(pool_state.is_overflow_default_tickarray_bitmap(vec![30719]) == false);
+            assert!(!pool_state.is_tick_overflow_default_tickarray_bitmap(-30720));
+            assert!(pool_state.is_tick_overflow_default_tickarray_bitmap(-30721));
+            assert!(pool_state.is_tick_overflow_default_tickarray_bitmap(30720));
+            assert!(!pool_state.is_tick_overflow_default_tickarray_bitmap(30719));
         }
     }
 

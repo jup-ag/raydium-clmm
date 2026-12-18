@@ -97,7 +97,7 @@ pub fn get_next_sqrt_price_from_amount_1_rounding_down(
         let quotient = U256::from(u128::from(amount) << fixed_point_64::RESOLUTION) / liquidity;
         sqrt_price_x64
             .checked_add(quotient.as_u128())
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     } else {
         let quotient = U256::div_rounding_up(
             U256::from(u128::from(amount) << fixed_point_64::RESOLUTION),
@@ -105,7 +105,7 @@ pub fn get_next_sqrt_price_from_amount_1_rounding_down(
         );
         sqrt_price_x64
             .checked_sub(quotient.as_u128())
-            .ok_or(ErrorCode::CalculateOverflow.into())
+            .ok_or_else(|| ErrorCode::CalculateOverflow.into())
     }
 }
 
